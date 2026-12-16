@@ -21,6 +21,7 @@
 //   imageops    flip / rotate / scale / canvas / crop / skew, layer ops   (paint-core)
 //   dialogs     resize, properties, colour dialog            Dialogs   (paint-core)
 //   layers_ui   the "Ebenen" panel                           LayersUi  (paint-core)
+//   logo        the app's logo in the title bar
 //   select      selection, floating pixels, clipboard        Sel       (paint-tools)
 //   shapes      shape tool                                   Shape     (paint-tools)
 //   shapes_geom shape geometry (Sg: the emitter transform, local)       (paint-tools)
@@ -46,6 +47,7 @@ mod fileio;
 mod history;
 mod imageops;
 mod layers_ui;
+mod logo;
 mod select;
 mod shapes;
 mod shapes_geom;
@@ -240,6 +242,7 @@ impl App for Kritzel {
     // pt_init() -> 0
     fn init(&mut self, ui: &mut Ui) -> bool {
         let p = self;
+        logo::install(ui);
         view::view_reclaim(p);
         doc::doc_new(p, DEF_W, DEF_H, 0xFFFF_FFFF);
         // a file to open: --open FILE, or a first argument that is not an option
@@ -264,7 +267,7 @@ impl App for Kritzel {
         ui.next_size(-1, -1);
         ui.box_begin(0, BOX_V, 0);
         let t = String::from(ui.title());
-        ui.titlebar_begin(&t, IC_PENCIL);
+        ui.titlebar_begin(&t, logo::IC_LOGO);
         ui.titlebar_end();
         menu_row(p, ui);
         ribbon(p, ui);

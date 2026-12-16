@@ -19,6 +19,8 @@ Until December 2026 Kritzel lived in the [JFLib](https://github.com/JFLibrary/JF
 - *Replace what is underneath* for pasted and moved pixels: their transparent parts replace what is
   below them instead of letting it show through.
 - The color picker takes up the transparent color.
+- A logo of its own, a pencil drawing a zigzag on a berry red tile: the program icon on every system and
+  the title bar. The sources and the wordmark are in `res/logo/`.
 
 ### Changed
 
