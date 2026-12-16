@@ -8,6 +8,8 @@ prepare X.Y.Z` turns `[Unreleased]` into a release and raises the version in `PA
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-17
+
 The first release of Kritzel, a small drawing app written in Rust with
 [JFLib](https://jflib.org) 0.2.2. Until December 2026 it lived in the JFLib repository
 (`apps/Kritzel`), where it had no releases.
