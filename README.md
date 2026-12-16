@@ -3,12 +3,16 @@
 Kritzel is a drawing and image-editing app in the spirit of classic desktop drawing
 programs, written in Rust with [JFLib](https://github.com/JFLibrary/JFLib) (the crate
 [`jflib`](https://crates.io/crates/jflib)). It has brushes, shapes, text, selections, layers
-and transparency in a compact desktop interface, on Windows, Linux and in the browser. Until
+and transparency in a compact desktop interface, on Windows, Linux, macOS and in the browser. Until
 December 2026 it lived in the JFLib repository (`apps/Kritzel`).
 
 Use it for sketches, annotations, cropping, resizing, and simple image edits. For
 more image formats, layered PDN documents, effects, and plugins, see
 [JFPainter](https://github.com/JFLibrary/JFPainter).
+
+**Download:** the [releases](https://github.com/JFLibrary/Kritzel/releases) have a setup for
+Windows, a `.dmg` for macOS (Apple silicon and Intel), and a `.deb`, an RPM, an AppImage and a
+Flatpak bundle for Linux. What changed is in [CHANGELOG.md](CHANGELOG.md).
 
 ![Kritzel with the WinUI style, drawing toolbar, color palette, and a canvas containing text and shapes](docs/images/kritzel-winui.png)
 
@@ -91,7 +95,8 @@ cargo run -- --theme dark --scale 150            # theme and scale are chosen at
 cargo build --release                            # target/release/
 ```
 
-It is the same on Windows and Linux. Running the app on Linux requires a Wayland or X11 session.
+It is the same on Windows, Linux and macOS. Running the app on Linux requires a Wayland or X11
+session.
 
 The style is chosen when building: the environment variable `JFLIB_STYLE` (`winui`, `classic`,
 `kde`, `macos`; without it `winui`).
@@ -111,10 +116,13 @@ cargo jflib web --serve                          # http://127.0.0.1:8766/
 
 cargo jflib package                              # a setup for Windows and a .deb
 cargo jflib package --formats all                # also MSIX, AppImage, RPM, Flatpak
+cargo jflib package --formats dmg --styles macos # on a Mac: one .dmg for every Mac
 ```
 
-The packages land in `target/jflib-package/`, with every style of `PACKAGE` to choose from at
-installation. Dedicated native Android, macOS, and iOS versions are not currently provided.
+The packages land in `target/jflib-package/`; the setup, the `.deb` and the RPM have every style of
+`PACKAGE` to choose from at installation. Keep the `licenses/` folder with the program: it holds
+the licences of the fonts and of the Rust crates. Releases are built by GitHub Actions from a tag
+`vX.Y.Z` ([docs/RELEASE.md](docs/RELEASE.md)). Android and iOS versions are not provided.
 
 ### Tests
 

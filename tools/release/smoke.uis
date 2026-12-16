@@ -1,0 +1,40 @@
+# smoke.uis -- the release workflow's smoke test of an installed Kritzel (docs/RELEASE.md),
+# started in the checkout's folder as
+#   Kritzel --lang de --open tests/fixtures/small.png --script tools/release/smoke.uis
+# It runs headless and in every style: the PNG of the command line is decoded (the colour picker reads
+# its red middle), the brush paints it blue, the transparent colour erases it, Strg+Z brings both
+# back, and a dialog opens and closes.  A line that fails ends the program with an exit code other
+# than 0.  The picture of 64 x 48 px lies around (668, 464) at this size.
+size 1280 800
+theme light
+expect text:"64 × 48px" exists
+# the picker: red (220, 40, 40) in the middle
+click #1104
+click 668,464
+expect #1200 value -2349016
+# the brush, 20 px wide, in blue
+cmd 16977 20
+click #1106
+click #1218
+drag 664,464 672,464 4
+click #1104
+click 668,464
+expect #1200 value -12629812
+# the transparent colour takes it away
+click #1106
+click #1240
+drag 664,464 672,464 4
+click #1104
+click 668,464
+expect #1200 value 16777215
+# back to the picture as it was
+key ctrl+z
+key ctrl+z
+click #1104
+click 668,464
+expect #1200 value -2349016
+# Bearbeiten > Größe ändern
+cmd 36
+expect dialog:"Größe ändern und schräg stellen" exists
+click button:"Abbrechen"
+expect dialog:"Größe ändern und schräg stellen" missing
