@@ -16,6 +16,7 @@ use alloc::string::String;
 
 use ui::*;
 
+use crate::alpha::{is_transp, TRANSPARENT};
 use crate::consts::*;
 use crate::dialogs::dialogs_close;
 use crate::doc::{doc_composite, doc_layer, doc_mark_all, doc_modified, doc_new, doc_set_modified, Doc};
@@ -98,7 +99,7 @@ pub(crate) fn file_cmd(p: &mut Kritzel, ui: &mut Ui, id: u32, arg: u32) -> bool 
             }
             request(p, ui, CMD_EXIT);
         }
-        CMD_EXIT | CMD_NEW | CMD_OPEN => request(p, ui, id),
+        CMD_EXIT | CMD_NEW | CMD_NEW_TRANSP | CMD_OPEN => request(p, ui, id),
         CMD_SAVE => {
             if p.doc.path.is_empty() {
                 show_dialog(p, FD_SAVE); // PNG preselected
@@ -148,7 +149,7 @@ pub(crate) fn file_cmd(p: &mut Kritzel, ui: &mut Ui, id: u32, arg: u32) -> bool 
     true
 }
 
-// request(action) -- CMD_NEW / CMD_OPEN / CMD_EXIT, asking about unsaved changes first
+// request(action) -- CMD_NEW / CMD_NEW_TRANSP / CMD_OPEN / CMD_EXIT, asking about unsaved changes first
 fn request(p: &mut Kritzel, ui: &mut Ui, action: u32) {
     if !doc_modified(&p.doc) {
         do_action(p, ui, action);
@@ -160,12 +161,17 @@ fn request(p: &mut Kritzel, ui: &mut Ui, action: u32) {
     p.file.ask_open.set(1);
 }
 
-// do_action(action) -- carry out CMD_NEW / CMD_OPEN / CMD_EXIT without asking
+// do_action(action) -- carry out CMD_NEW / CMD_NEW_TRANSP / CMD_OPEN / CMD_EXIT without asking
 fn do_action(p: &mut Kritzel, ui: &mut Ui, action: u32) {
     match action {
-        CMD_NEW => {
+        CMD_NEW | CMD_NEW_TRANSP => {
             hist_clear(&mut p.hist);
-            doc_new(p, DEF_W, DEF_H);
+            // colour 2 is what the eraser and a growing canvas leave: it goes with the background
+            let bg = if action == CMD_NEW { 0xFFFF_FFFF } else { TRANSPARENT };
+            if is_transp(p.tools.col2) != is_transp(bg) {
+                p.tools.col2 = bg;
+            }
+            doc_new(p, DEF_W, DEF_H, bg);
             view_fit(p, ui);
             file_title(p, ui);
         }
@@ -235,13 +241,11 @@ pub(crate) fn open_file(p: &mut Kritzel, ui: &mut Ui, path: &str) -> i32 {
         return -1;
     }
     hist_clear(&mut p.hist);
-    if doc_new(p, sf.w, sf.h) != 0 {
+    if doc_new(p, sf.w, sf.h, TRANSPARENT) != 0 {
         p.file.err_msg = Some(fail);
         return -1;
     }
     img_core::ops::blit_copy(doc_layer(&mut p.doc, 0), &sf, 0, 0);
-    // transparent pixels need the checkerboard
-    p.doc.bg_opaque = !img_core::meta::all_opaque(&sf) as i32;
     p.doc.path = copy_cap(path, PATH_CAP as usize);
     doc_mark_all(&mut p.doc);
     doc_set_modified(&mut p.doc, false);

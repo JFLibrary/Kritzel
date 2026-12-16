@@ -1,0 +1,200 @@
+# transparency: the transparent colour erases with every tool, see-through colours, replacing while
+# pasting, an image without a background.  The checkerboard shows through where nothing is: the image
+# starts at (92, 188), its cells are 8 px, (504, 400) lies in a grey one (#E0E0E0)
+theme light
+expect pixel 504 400 #FFFFFF
+expect #1200 value -16777216
+expect #1201 value -1
+# ---- the brush with the transparent colour, undo and redo
+click #1240
+expect #1200 value 16777215
+cmd 16977 40
+drag 420,400 600,400 8
+expect pixel 504 400 #E0E0E0
+expect pixel 504 440 #FFFFFF
+key ctrl+z
+expect pixel 504 400 #FFFFFF
+key ctrl+y
+expect pixel 504 400 #E0E0E0
+key ctrl+z
+# half the opacity takes half away (white over the grey cell)
+cmd 16978 50
+drag 420,400 600,400 8
+expect pixel 504 400 #EFEFEF
+key ctrl+z
+# ---- the pencil: once per stroke, however often its squares overlap
+click #1100
+drag 420,400 600,400 30
+expect pixel 504 400 #EFEFEF
+key ctrl+z
+click #1210
+drag 420,400 600,400 30
+expect pixel 504 400 #808080
+key ctrl+z
+cmd 16978 100
+click #1240
+drag 420,400 600,400 30
+expect pixel 504 400 #E0E0E0
+key ctrl+z
+# ---- the bucket
+click #1101
+click 504,400
+expect pixel 504 400 #E0E0E0
+expect pixel 1008 600 #E0E0E0
+# ... and the picker takes the transparent colour up again
+click #1210
+expect #1200 value -16777216
+click #1104
+click 504,400
+expect #1200 value 16777215
+key ctrl+z
+expect pixel 504 400 #FFFFFF
+# ---- the eraser leaves colour 2: transparent on the background layer too
+click #1201
+click #1240
+expect #1201 value 16777215
+click #1103
+drag 420,400 600,400 8
+expect pixel 504 400 #E0E0E0
+key ctrl+z
+# ---- a shape filled with it: seen through while it is being edited, then committed
+cmd 16977 8
+click #1200
+click #1210
+click #1303
+click #1340
+click #1343
+drag 440,340 640,480 6
+expect pixel 504 400 #E0E0E0
+expect pixel 444 400 #000000
+key delete
+expect pixel 504 400 #FFFFFF
+drag 440,340 640,480 6
+key enter
+expect pixel 504 400 #E0E0E0
+expect pixel 444 400 #000000
+shot build/kritzel_alpha_shape.png
+key ctrl+z
+expect pixel 504 400 #FFFFFF
+# the outline with it (right button: the colours swapped)
+drag 440,340 640,480 6 right
+expect pixel 504 400 #000000
+expect pixel 444 404 #E0E0E0
+key esc
+expect pixel 504 400 #FFFFFF
+expect pixel 444 404 #FFFFFF
+# ---- text: the background transparent, then the letters
+click #1102
+click 440,340
+click #1606
+type "Alpha"
+expect pixel 444 356 #E0E0E0
+shot build/kritzel_alpha_text.png
+key esc
+expect pixel 444 356 #E0E0E0
+key ctrl+z
+expect pixel 444 356 #FFFFFF
+click #1606
+# letters with it, on a filled background: they let the checkerboard through
+click #1200
+click #1240
+click #1201
+click #1225
+click 440,340
+click #1606
+click #1601
+key ctrl+a
+type "72"
+key enter
+type "I"
+expect pixel 444 356 #EFE4B0
+shot build/kritzel_alpha_letters.png
+key esc
+expect pixel 444 356 #EFE4B0
+key ctrl+z
+expect pixel 444 356 #FFFFFF
+click #1606
+click #1240
+# ---- a selection: cut leaves colour 2
+click #1107
+drag 460,360 560,460 6
+key ctrl+x
+expect pixel 504 400 #E0E0E0
+expect pixel 600 400 #FFFFFF
+key ctrl+z
+expect pixel 504 400 #FFFFFF
+# ---- pasting: a black ring with nothing inside, over red
+click #1100
+cmd 8
+click "Nicht speichern"
+expect pixel 504 400 #E0E0E0
+expect #1201 value 16777215
+click #1200
+click #1210
+click #1303
+click #1340
+click #1342
+drag 440,340 640,480 6
+key enter
+key ctrl+a
+key ctrl+c
+click #1101
+click #1213
+click 900,600
+expect pixel 900 600 #ED1C24
+expect pixel 504 400 #E0E0E0
+click 504,400
+expect pixel 504 400 #ED1C24
+# blended, as before: the red stays inside the ring
+key ctrl+v
+expect pixel 504 400 #ED1C24
+expect pixel 444 400 #000000
+# "Darunterliegendes ersetzen": the floating pixels take the place of what is below, and the same
+# once they are committed
+cmd 24
+expect pixel 504 400 #E0E0E0
+expect pixel 444 400 #000000
+shot build/kritzel_alpha_replace.png
+cmd 24
+expect pixel 504 400 #ED1C24
+cmd 24
+key enter
+expect pixel 504 400 #E0E0E0
+key ctrl+z
+expect pixel 504 400 #ED1C24
+# a free-form selection replaces only where it was drawn
+cmd 19 1
+down 460,360
+move 560,360
+move 560,460
+up 460,460
+drag 520,400 820,400 6
+expect pixel 504 400 #E0E0E0
+expect pixel 804 400 #ED1C24
+expect pixel 765 455 #ED1C24
+key esc
+expect pixel 504 400 #ED1C24
+cmd 24
+cmd 19 0
+# ---- a new image on paper again: colour 2 is white again
+cmd 1
+click "Nicht speichern"
+expect pixel 504 400 #FFFFFF
+expect #1201 value -1
+# ---- a see-through colour from the dialog: alpha bar, percent, custom palette
+click #1200
+click #1213
+cmd 50
+focus #805308129
+key home
+expect text:"Deckkraft: 0 %" exists
+key shift+right shift+right shift+right shift+right shift+right shift+right shift+right shift+right
+expect text:"Deckkraft: 50 %" exists
+shot build/kritzel_alpha_dialog.png
+click button:"OK"
+expect #1230 value -2131944412
+click #1106
+cmd 16977 40
+cmd 16976 0
+drag 420,400 600,400 8
+expect pixel 504 400 #F68D91

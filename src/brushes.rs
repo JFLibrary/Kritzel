@@ -19,7 +19,8 @@
 // sum, no stamp gaps) into it with max(), so a stroke never builds up over itself.  Each
 // frame the touched rectangle of the layer is restored from a row backup (taken lazily since
 // the stroke start) and the buffer is blended over it through the lut, 256 premultiplied
-// colours that encode the variant's alpha curve, wet rim or streak lightening (blit_over).
+// colours that encode the variant's alpha curve, wet rim or streak lightening (blit_over).  The
+// transparent colour (alpha.rs) takes away as much as another one would cover (erase_row).
 // Undo: hist_begin at the press, hist_end with the stroke's box at the release.  The same
 // engine renders the preview strokes of the picker into small surfaces.
 //
@@ -34,6 +35,7 @@ use gfx::{blend, Surface, FMT_A8, FMT_PARGB};
 use rt::fx::{cvt, cvtt, maxss, minss, sqrt};
 use ui::*;
 
+use crate::alpha::{erase_row, is_transp};
 use crate::consts::*;
 use crate::doc::{doc_cur, doc_h, doc_mark, doc_w};
 use crate::history::{hist_begin, hist_cancel, hist_end};
@@ -253,6 +255,8 @@ pub(crate) struct Brushes {
     /// whole stroke
     sbox: [i32; 4],
     active: bool,
+    /// the stroke's colour is transparent: it erases
+    erase: bool,
     btn: u32,
     /// last emitted point (f32 doc px)
     lx: f32,
@@ -323,7 +327,11 @@ fn bs_surf_ensure(sf: &mut Surface, w: i32, h: i32, fmt: u8) -> i32 {
 fn bs_begin(p: &mut Kritzel, ui: &mut Ui, btn: u32, x: f32, y: f32) -> i32 {
     let b = &mut p.br;
     b.btn = btn;
-    let col = if btn == BTN_RIGHT { p.tools.col2 } else { p.tools.col1 };
+    let mut col = if btn == BTN_RIGHT { p.tools.col2 } else { p.tools.col1 };
+    b.erase = is_transp(col);
+    if b.erase {
+        col = 0xFF00_0000; // only its coverage counts
+    }
     // stroke buffer and row backup sized like the document
     let (w, h) = (doc_w(&p.doc), doc_h(&p.doc));
     if bs_surf_ensure(&mut b.buf, w, h, FMT_A8) != 0 {
@@ -789,7 +797,11 @@ fn bs_composite(p: &mut Kritzel) {
         dst.copy_from_slice(&b.bk[bo..bo + w * 4]);
         let ao = y * bs + x0 as usize;
         bs_gather(&mut b.tmp[..w * 4], &b.buf.px[ao..ao + w], &b.e.lut);
-        blend::blit_over(dst, &b.tmp[..w * 4], 255);
+        if b.erase {
+            erase_row(dst, &b.tmp[..w * 4]);
+        } else {
+            blend::blit_over(dst, &b.tmp[..w * 4], 255);
+        }
     }
     doc_mark(&mut p.doc, x0, y0, x1, y1);
 }

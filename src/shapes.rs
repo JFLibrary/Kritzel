@@ -26,7 +26,9 @@
 // its corners in 1/65536 of its box (so it scales with the handles).
 //
 // The preview is drawn at render time from a snapshot (`Ren`) taken when the overlay is
-// recorded: the shape, its styles, the colours and the view of that pass.
+// recorded: the shape, its styles, the colours and the view of that pass.  A shape with the
+// transparent colour erases: the document shows that itself (alpha.rs), only the box and the
+// handles are drawn over it.
 
 use jflib::{gfx, rt, ui};
 
@@ -36,10 +38,11 @@ use core::cell::RefCell;
 
 use gfx::path::Path;
 use gfx::raster::Raster;
-use gfx::{Dc, Surface, CAP_ROUND, JOIN_MITER, JOIN_ROUND, RULE_NONZERO};
+use gfx::{Dc, Surface, CAP_ROUND, FMT_PARGB, JOIN_MITER, JOIN_ROUND, RULE_NONZERO};
 use rt::fx::{cvt, maxss, minss};
 use ui::*;
 
+use crate::alpha::{erase_by, fade, is_transp, preview_set};
 use crate::consts::*;
 use crate::doc::{doc_layer, doc_mark};
 use crate::history::{hist_begin, hist_end};
@@ -278,10 +281,55 @@ impl Ren {
         (sx.wrapping_add(self.cx), sy.wrapping_add(self.cy))
     }
 
-    // sh_opac(argb): alpha scaled by the opacity slider
-    fn opac(&self, argb: u32) -> u32 {
-        let a = (argb >> 24).wrapping_mul(self.opacity as u32) / 100;
-        a << 24 | (argb & 0x00FF_FFFF)
+    // colours() -> outline, fill (right button: swapped)
+    fn colours(&self) -> (u32, u32) {
+        if self.swap != 0 { (self.col2, self.col1) } else { (self.col1, self.col2) }
+    }
+
+    // erases() -> true when a visible part of the shape has the transparent colour
+    fn erases(&self) -> bool {
+        let (c1, c2) = self.colours();
+        let open = self.st == S_POLYD || self.st == S_POLYW || self.kact == SH_LINE || self.kact == SH_CURVE;
+        is_transp(c1) && (open || self.outline != 0) || is_transp(c2) && !open && self.fill != 0
+    }
+
+    // paint(argb, stroke, area) -- fill the path with a straight colour or stroke it (width, joins
+    // and caps), the opacity slider applied; the transparent colour takes away what the path
+    // covers (area: x0, y0, x1, y1 around it in the target)
+    #[allow(clippy::too_many_arguments)]
+    fn paint(&self, argb: u32, stroke: Option<(i32, u32)>, area: [i32; 4], path: &mut Path, ras: &mut Raster, dc: &mut Dc, sf: &mut Surface) {
+        let draw = |path: &mut Path, ras: &mut Raster, dc: &mut Dc, sf: &mut Surface| match stroke {
+            Some((width, join)) => path.stroke(ras, dc, sf, width, join),
+            None => path.fill(ras, dc, sf, RULE_NONZERO),
+        };
+        if !is_transp(argb) {
+            dc.set_color(fade(argb, self.opacity));
+            draw(path, ras, dc, sf);
+            return;
+        }
+        let (x0, y0) = (area[0].max(0), area[1].max(0));
+        let (w, h) = (area[2].min(sf.w) - x0, area[3].min(sf.h) - y0);
+        if w <= 0 || h <= 0 {
+            return;
+        }
+        let mut m = Surface::new(w, h, FMT_PARGB);
+        if m.w != w || m.h != h {
+            return;
+        }
+        let shift = |path: &mut Path, dx: i32, dy: i32| {
+            for q in path.pts_mut() {
+                q.0 += dx as f32;
+                q.1 += dy as f32;
+            }
+        };
+        shift(path, -x0, -y0);
+        dc.begin(&m);
+        dc.set_opacity(255);
+        dc.set_color(fade(0xFF00_0000, self.opacity));
+        draw(path, ras, dc, &mut m);
+        dc.end();
+        shift(path, x0, y0);
+        erase_by(sf, &m, x0, y0);
     }
 
     // .sr_span(a, c): two corner pixels (24.8) -> lo, hi of the box, inset by half the
@@ -301,13 +349,10 @@ impl Ren {
         (lo, hi)
     }
 
-    // sh_render(preview): paint the shape into the target; preview maps doc coordinates
-    // to the window with the view transform
-    fn render(&self, preview: bool, path: &mut Path, ras: &mut Raster, dc: &mut Dc, sf: &mut Surface) {
-        // colours (right button: swapped), opacity
-        let (c1, c2) = if self.swap != 0 { (self.col2, self.col1) } else { (self.col1, self.col2) };
-        let outc = self.opac(c1);
-        let fillc = self.opac(c2);
+    // sh_render(preview, area): paint the shape into the target; preview maps doc coordinates
+    // to the window with the view transform; area: around it in the target (Shape::area)
+    fn render(&self, preview: bool, area: [i32; 4], path: &mut Path, ras: &mut Raster, dc: &mut Dc, sf: &mut Surface) {
+        let (outc, fillc) = self.colours();
         // transform and stroke width
         let mut width = self.size << 8;
         let mut sg = Sg::default();
@@ -356,17 +401,14 @@ impl Ren {
             open = false;
         }
         if open {
-            dc.set_color(outc);
-            path.stroke(ras, dc, sf, width, JOIN_ROUND | CAP_ROUND << 4);
+            self.paint(outc, Some((width, JOIN_ROUND | CAP_ROUND << 4)), area, path, ras, dc, sf);
             return;
         }
         if self.fill != 0 {
-            dc.set_color(fillc);
-            path.fill(ras, dc, sf, RULE_NONZERO);
+            self.paint(fillc, None, area, path, ras, dc, sf);
         }
         if self.outline != 0 {
-            dc.set_color(outc);
-            path.stroke(ras, dc, sf, width, JOIN_MITER);
+            self.paint(outc, Some((width, JOIN_MITER)), area, path, ras, dc, sf);
         }
     }
 
@@ -493,7 +535,9 @@ impl Draw for ShDraw {
     fn draw(&self, g: &mut Gfx, _r: [i32; 4]) {
         let s = self.snap.borrow();
         let text = &mut *g.text;
-        s.render(true, &mut text.path, &mut text.ras, g.dc, g.sf);
+        if !s.erases() {
+            s.render(true, [0; 4], &mut text.path, &mut text.ras, g.dc, g.sf);
+        }
         let handles = match s.st {
             S_CREATE => false,
             S_ACTIVE | S_MOVE | S_SIZE => true,
@@ -651,8 +695,16 @@ impl Shape {
         [x0 >> 8, y0 >> 8, (x1 >> 8) + 1, (y1 >> 8) + 1]
     }
 
-    // sh_hash(env) -> hash of everything the preview depends on (cmd_custom version)
-    fn hash(&self, p: &Kritzel) -> u32 {
+    // area(size) -> x0, y0, x1, y1: the doc pixels the shape may touch
+    fn area(&self, size: i32) -> [i32; 4] {
+        let bb = self.bbox();
+        let m = size.wrapping_mul(2).wrapping_add(4); // margin: miter joins, anti-aliasing
+        [bb[0] - m, bb[1] - m, bb[2] + m, bb[3] + m]
+    }
+
+    // sh_hash(env) -> hash of everything the preview depends on (cmd_custom version); in_view:
+    // also where the window shows it
+    fn hash(&self, p: &Kritzel, in_view: bool) -> u32 {
         let mut h: u32 = 2166136261;
         let mut put = |v: u32| {
             h ^= v;
@@ -674,8 +726,13 @@ impl Shape {
             put(q[1] as u32);
         }
         let (t, v) = (&p.tools, &p.view);
-        for v in [t.col1, t.col2, t.size as u32, t.opacity as u32, v.zoom as u32, v.cx as u32, v.cy as u32] {
+        for v in [t.col1, t.col2, t.size as u32, t.opacity as u32] {
             put(v);
+        }
+        if in_view {
+            for v in [v.zoom as u32, v.cx as u32, v.cy as u32] {
+                put(v);
+            }
         }
         put(self.outline as u32);
         put(self.fill as u32);
@@ -697,9 +754,7 @@ fn sh_commit(p: &mut Kritzel, ui: &mut Ui) {
             return;
         }
     }
-    let bb = s.bbox();
-    let m = p.tools.size.wrapping_mul(2).wrapping_add(4); // margin: miter joins, anti-aliasing
-    let r = [bb[0] - m, bb[1] - m, bb[2] + m, bb[3] + m];
+    let r = s.area(p.tools.size);
     let ren = p.shape.ren(p, ui);
     let layer = p.doc.cur_layer;
     hist_begin(p, layer);
@@ -707,7 +762,7 @@ fn sh_commit(p: &mut Kritzel, ui: &mut Ui) {
         let Ui { dc, text, .. } = ui;
         let sf = doc_layer(&mut p.doc, layer);
         dc.begin(sf);
-        ren.render(false, &mut text.path, &mut text.ras, dc, sf);
+        ren.render(false, r, &mut text.path, &mut text.ras, dc, sf);
         dc.end();
     }
     doc_mark(&mut p.doc, r[0], r[1], r[2], r[3]);
@@ -993,6 +1048,16 @@ pub(crate) fn shape_overlay(p: &mut Kritzel, ui: &mut Ui) {
     let s = &p.shape;
     let bb = s.bbox();
     let ren = s.ren(p, ui);
+    if ren.erases() {
+        let (r, key, layer) = (s.area(ren.size), s.hash(p, false) ^ TOOL_SHAPE as u32, p.doc.cur_layer);
+        let Ui { dc, text, .. } = &mut *ui;
+        preview_set(&mut p.doc, layer, key, r, |sf| {
+            dc.begin(sf);
+            ren.render(false, r, &mut text.path, &mut text.ras, dc, sf);
+            dc.end();
+        });
+    }
+    let s = &p.shape;
     let m = (ren.size.wrapping_mul(ren.zoom) / 500).wrapping_add(ui.dp(10)); // margin (px)
     let (mut x0, mut y0) = ren.d2s(bb[0] << 8, bb[1] << 8);
     x0 -= m;
@@ -1011,7 +1076,7 @@ pub(crate) fn shape_overlay(p: &mut Kritzel, ui: &mut Ui) {
     if w <= 0 || h <= 0 {
         return;
     }
-    let ver = s.hash(p);
+    let ver = s.hash(p, true);
     *s.draw.snap.borrow_mut() = ren;
     let f: DrawRef = s.draw.clone();
     ui.cmd_custom(x0, y0, w, h, Some(f), 0, ver);

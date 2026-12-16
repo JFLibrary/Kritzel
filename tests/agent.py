@@ -90,6 +90,14 @@ def scenario(exe, mcp):
         app.invoke("image.layer.fill", {"argb": 0xFF123456}, revision + 99, error=True)
         edit("image.layer.fill", {"argb": 0xFF123456})
         assert pixel(0, 0) == 0xFF123456
+        # nothing at all, half a colour, and back
+        edit("image.layer.fill", {"argb": 0})
+        assert pixel(0, 0) == 0
+        edit("image.layer.fill", {"argb": 0x80FF0000})
+        assert pixel(0, 0) == 0x80FF0000
+        edit("image.undo")
+        edit("image.undo")
+        assert pixel(0, 0) == 0xFF123456
         edit("image.layer.add")
         edit("image.layer.fill", {"argb": 0xFFC02030})
         assert state()["totalLayers"] == 2
@@ -109,7 +117,7 @@ def scenario(exe, mcp):
         assert state()["totalLayers"] == 1
         render = app.invoke("ui.render")
         assert render["resources"][0]["mimeType"] == "image/png"
-        print(f"ok   {'MCP' if mcp else 'JSON-RPC'}: layers, pixels, resize, rotate, history, picture")
+        print(f"ok   {'MCP' if mcp else 'JSON-RPC'}: layers, pixels, transparency, resize, rotate, history, picture")
     finally:
         app.close()
 

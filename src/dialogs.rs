@@ -12,6 +12,7 @@ use alloc::format;
 
 use ui::*;
 
+use crate::alpha::{is_transp, TRANSPARENT};
 use crate::consts::*;
 use crate::doc::{doc_h, doc_w};
 use crate::fileio::{doc_name, paint_error};
@@ -278,7 +279,9 @@ fn props_dialog(p: &mut Kritzel, ui: &mut Ui) {
 fn color_dialog(p: &mut Kritzel, ui: &mut Ui) {
     let open = p.dlg.ec_open.clone();
     if ui.dialog_begin(ID_DLG_COLOR, i18n::t("Farben bearbeiten"), &open) {
-        ui.color_picker(ID_DLG_COLOR + 1, &mut p.dlg.ec_col);
+        ui.color_picker_ex(ID_DLG_COLOR + 1, &mut p.dlg.ec_col, CP_ALPHA);
+        let a = ((p.dlg.ec_col >> 24) * 100 + 127) / 255;
+        ui.text(TS_BODY | TX_SECONDARY, &i18n::tf("Deckkraft: {} %", &[&format!("{}", a)]));
         if ui.dialog_buttons(Some(i18n::t("OK")), None, Some(i18n::t("Abbrechen"))) == DLG_PRIMARY {
             ui.cmd_run(CMD_COLOR_OK, 0);
         }
@@ -287,13 +290,17 @@ fn color_dialog(p: &mut Kritzel, ui: &mut Ui) {
 }
 
 // apply_color() -- the picked colour becomes the active colour and the first custom palette
-// slot (the others move one to the right; an existing equal entry is removed)
+// slot (the others move one to the right; an existing equal entry is removed).  Without any
+// opacity it is the transparent colour, which has a well of its own.
 fn apply_color(p: &mut Kritzel) {
-    let c = p.dlg.ec_col | 0xFF00_0000;
+    let c = if is_transp(p.dlg.ec_col) { TRANSPARENT } else { p.dlg.ec_col };
     if p.active_col == 2 {
         p.tools.col2 = c;
     } else {
         p.tools.col1 = c;
+    }
+    if c == TRANSPARENT {
+        return;
     }
     let pal = &mut p.palette[PAL_CUSTOM..PAL_CUSTOM + PAL_NCUSTOM];
     // the slot to drop: an equal entry, else the last one

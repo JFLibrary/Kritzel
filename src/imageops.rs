@@ -21,7 +21,6 @@ use img_core::ops;
 use crate::consts::*;
 use crate::doc::{doc_h, doc_mark_all, doc_set_size, doc_w};
 use crate::history::hist_doc_push;
-use crate::tools::premul;
 use crate::Kritzel;
 
 // each_layer_inplace(fn) -- call fn(layer_sf) for every layer
@@ -67,8 +66,9 @@ fn replace_layers(p: &mut Kritzel, op: Op) -> i32 {
         return -1;
     }
     for i in 0..p.doc.nlayers as usize {
-        // the background layer grows with the secondary colour, others transparent
-        let fill = if i == 0 { premul(p.tools.col2) } else { 0 };
+        // the background layer grows with the secondary colour, others transparent (straight: the
+        // image operations premultiply it)
+        let fill = if i == 0 { p.tools.col2 } else { 0 };
         let src = &p.doc.layers[i];
         let r = match op {
             Op::Rotate90(dir) => ops::rotate90(src, dir),

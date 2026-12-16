@@ -8,3 +8,23 @@ Until December 2026 Kritzel lived in the [JFLib](https://github.com/JFLibrary/JF
 (`apps/Kritzel`); what changed there before is in its history. There has been no release yet.
 
 ## [Unreleased]
+
+### Added
+
+- Transparency with every tool. The transparent color, a checkered well next to the palette, erases:
+  pencil, brushes, bucket, shapes and text. As color 2 it is what the eraser, cut or moved pixels and
+  a growing canvas leave on the lowest layer.
+- See-through colors: *Edit colors* has an opacity bar.
+- *File > New with Transparent Background* (Ctrl+Shift+N).
+- *Replace what is underneath* for pasted and moved pixels: their transparent parts replace what is
+  below them instead of letting it show through.
+- The color picker takes up the transparent color.
+
+### Changed
+
+- The bucket blends a see-through color over what is there, like the other tools; it replaced it.
+- A pencil stroke with less than full opacity is even: it got darker where its squares overlap.
+
+### Fixed
+
+- The checkerboard was missing after a see-through fill or an erased area on the lowest layer.

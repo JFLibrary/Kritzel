@@ -3,12 +3,12 @@
 //   tool_input(p, ui, inp)          handle one frame of UIINPUT from the canvas
 //   tool_set(t, tool)               select a tool (remembers the previous one)
 //   tool_abort(p)                   end a running freehand stroke without recording it
-//   flood_fill(sf, x, y, pargb) -> true if pixels changed
+//   flood_fill(sf, x, y, f) -> true if pixels changed (f: the colour there -> the new one)
 //   premul(argb) -> premultiplied
 //
 // State for other modules (the asm's globals): tool, size (px), col1 / col2 (straight ARGB
-// primary / secondary), opacity (0..100), cursor_doc (last pointer position in doc px),
-// brush, canvas_ev.
+// primary / secondary; alpha 0 erases: alpha.rs), opacity (0..100), cursor_doc (last pointer
+// position in doc px), brush, canvas_ev.
 //
 // Drawing goes through the UI's draw context, path and rasterizer (ui.dc, ui.text.path,
 // ui.text.ras): the asm's global g_dc / path state.
@@ -20,6 +20,7 @@ use alloc::vec::Vec;
 use gfx::{Surface, CAP_ROUND, JOIN_ROUND};
 use ui::*;
 
+use crate::alpha::{erase_row, fade, is_transp, TRANSPARENT};
 use crate::brushes::{brush_abort, brush_input};
 use crate::consts::*;
 use crate::doc::{doc_cur, doc_h, doc_mark, doc_mark_all, doc_pick, doc_w};
@@ -49,6 +50,8 @@ pub(crate) struct Tools {
     last_fx: i32,
     last_fy: i32,
     sbox: [i32; 4],
+    /// the pixels a see-through pencil stroke has painted: each one once (w bytes per row)
+    once: Vec<u8>,
 }
 
 impl Default for Tools {
@@ -68,6 +71,7 @@ impl Default for Tools {
             last_fx: 0,
             last_fy: 0,
             sbox: [0; 4],
+            once: Vec::new(),
         }
     }
 }
@@ -93,18 +97,21 @@ pub(crate) fn tool_set(t: &mut Tools, tool: i32) {
     t.tool = tool;
 }
 
-// stroke_color() -> straight colour for the active button (eraser: secondary)
+// stroke_color() -> straight colour for the active button, its alpha scaled by the opacity slider
 fn stroke_color(t: &Tools) -> u32 {
-    let mut c = t.col1;
-    if t.stroke_btn == BTN_RIGHT {
-        c = t.col2;
+    fade(if t.stroke_btn == BTN_RIGHT { t.col2 } else { t.col1 }, t.opacity)
+}
+
+// blend_px(dst, argb, opacity) -> premultiplied dst with a straight colour painted on it once; the
+// transparent colour takes that much (opacity, percent) of it away
+fn blend_px(dst: u32, argb: u32, opacity: i32) -> u32 {
+    let mut d = dst.to_le_bytes();
+    if is_transp(argb) {
+        erase_row(&mut d, &((opacity as u32 * 255 + 50) / 100 << 24).to_le_bytes());
+    } else {
+        gfx::blend::blit_over(&mut d, &premul(argb).to_le_bytes(), 255);
     }
-    if t.tool == TOOL_ERASER {
-        return t.col2;
-    }
-    // opacity slider scales alpha (not for the eraser)
-    let a = (c >> 24).wrapping_mul(t.opacity as u32) / 100;
-    (a << 24) | (c & 0x00FF_FFFF)
+    u32::from_le_bytes(d)
 }
 
 // bbox_add(x0, y0, x1, y1) -- grow the stroke's dirty box
@@ -121,13 +128,20 @@ fn segment(p: &mut Kritzel, ui: &mut Ui, x0: i32, y0: i32, x1: i32, y1: i32) {
     let size = p.tools.size;
     let tool = p.tools.tool;
     let col = stroke_color(&p.tools);
-    let erase = tool == TOOL_ERASER && p.doc.cur_layer != 0;
+    // aliased squares of the size along the line.  The eraser leaves colour 2 on the background
+    // layer and nothing above it; so does the pencil with the transparent colour.  A pencil that
+    // lets something through paints every pixel once, although its squares overlap.
+    let stamp = match tool {
+        TOOL_ERASER => Stamp::Set(if p.doc.cur_layer != 0 { TRANSPARENT } else { p.tools.col2 }),
+        _ if col >> 24 == 255 => Stamp::Set(col),
+        _ if is_transp(col) && p.tools.opacity >= 100 => Stamp::Set(TRANSPARENT),
+        _ => Stamp::Once(col, p.tools.opacity),
+    };
     let sf = doc_cur(&mut p.doc);
     ui.dc.begin(sf);
     ui.dc.set_color(col);
     if tool != TOOL_BRUSH {
-        // pencil / eraser: aliased squares of the size along the line
-        square_line(ui, sf, size, erase, x0 >> 8, y0 >> 8, x1 >> 8, y1 >> 8);
+        square_line(ui, sf, &mut p.tools.once, size, stamp, x0 >> 8, y0 >> 8, x1 >> 8, y1 >> 8);
     } else {
         let path = &mut ui.text.path;
         path.begin(&ui.dc);
@@ -148,10 +162,19 @@ fn segment(p: &mut Kritzel, ui: &mut Ui, x0: i32, y0: i32, x1: i32, y1: i32) {
     bbox_add(&mut p.tools, bx0, by0, bx1, by1);
 }
 
-// square_line(x0, y0, x1, y1) -- Bresenham, stamping a size x size square (current target
-// and colour); the eraser on upper layers clears instead
+/// what square_line leaves in a square
+#[derive(Clone, Copy)]
+enum Stamp {
+    /// this straight colour, whatever was there
+    Set(u32),
+    /// this straight colour painted on what was there (opacity: blend_px), once per stroke
+    Once(u32, i32),
+}
+
+// square_line(once, stamp, x0, y0, x1, y1) -- Bresenham, stamping a size x size square (current
+// target)
 #[allow(clippy::too_many_arguments)]
-fn square_line(ui: &mut Ui, sf: &mut Surface, size: i32, erase: bool, x0: i32, y0: i32, x1: i32, y1: i32) {
+fn square_line(ui: &mut Ui, sf: &mut Surface, once: &mut Vec<u8>, size: i32, stamp: Stamp, x0: i32, y0: i32, x1: i32, y1: i32) {
     let dx = x1.wrapping_sub(x0).wrapping_abs();
     let dy = -y1.wrapping_sub(y0).wrapping_abs();
     let sx = if x0 < x1 { 1 } else { -1 };
@@ -162,13 +185,13 @@ fn square_line(ui: &mut Ui, sf: &mut Surface, size: i32, erase: bool, x0: i32, y
     loop {
         // square centred at (x, y)
         let (px, py) = (x.wrapping_sub(half), y.wrapping_sub(half));
-        if erase {
-            // erase to transparent on upper layers
-            ui.dc.clip_push(px, py, size, size);
-            ui.dc.clear(sf, 0);
-            ui.dc.clip_pop();
-        } else {
-            ui.dc.fill(sf, px, py, size, size);
+        match stamp {
+            Stamp::Set(c) => {
+                ui.dc.clip_push(px, py, size, size);
+                ui.dc.clear(sf, c);
+                ui.dc.clip_pop();
+            }
+            Stamp::Once(c, op) => stamp_once(sf, once, px, py, size, c, op),
         }
         if x == x1 && y == y1 {
             break;
@@ -181,6 +204,30 @@ fn square_line(ui: &mut Ui, sf: &mut Surface, size: i32, erase: bool, x0: i32, y
         if e2 <= dx {
             err = err.wrapping_add(dx);
             y = y.wrapping_add(sy);
+        }
+    }
+}
+
+// stamp_once(sf, once, x, y, size, argb, opacity) -- paint the pixels of a square that this stroke
+// has not painted yet (once: emptied when the stroke starts)
+fn stamp_once(sf: &mut Surface, once: &mut Vec<u8>, x: i32, y: i32, size: i32, argb: u32, opacity: i32) {
+    let w = sf.w as usize;
+    if once.len() < w * sf.h as usize {
+        once.resize(w * sf.h as usize, 0);
+    }
+    let (x0, x1) = (x.max(0), x.saturating_add(size).min(sf.w));
+    if x1 <= x0 {
+        return;
+    }
+    for row in y.max(0)..y.saturating_add(size).min(sf.h) {
+        let o = row as usize * sf.stride as usize;
+        let px = sf.px[o + x0 as usize * 4..o + x1 as usize * 4].chunks_exact_mut(4);
+        let seen = &mut once[row as usize * w + x0 as usize..row as usize * w + x1 as usize];
+        for (d, s) in px.zip(seen) {
+            if *s == 0 {
+                *s = 1;
+                d.copy_from_slice(&blend_px(px4(d), argb, opacity).to_le_bytes());
+            }
         }
     }
 }
@@ -239,9 +286,9 @@ pub(crate) fn tool_input(p: &mut Kritzel, ui: &mut Ui, inp: &UiInput) {
             p.tools.stroke_btn = if pressed & BTN_L_MASK != 0 { BTN_LEFT } else { BTN_RIGHT };
             let cur = p.doc.cur_layer;
             hist_begin(p, cur);
-            let c = premul(stroke_color(&p.tools));
+            let (c, op) = (stroke_color(&p.tools), p.tools.opacity);
             let [x, y] = p.tools.cursor_doc;
-            if flood_fill(doc_cur(&mut p.doc), x, y, c) {
+            if flood_fill(doc_cur(&mut p.doc), x, y, |d| blend_px(d, c, op)) {
                 doc_mark_all(&mut p.doc);
                 let (w, h) = (doc_w(&p.doc), doc_h(&p.doc));
                 hist_end(p, 0, 0, w, h);
@@ -254,9 +301,12 @@ pub(crate) fn tool_input(p: &mut Kritzel, ui: &mut Ui, inp: &UiInput) {
                 return;
             }
             let [x, y] = p.tools.cursor_doc;
-            let c = doc_pick(&mut p.doc, x, y);
-            if c & 0xFF00_0000 == 0 {
+            if x as u32 >= doc_w(&p.doc) as u32 || y as u32 >= doc_h(&p.doc) as u32 {
                 return;
+            }
+            let mut c = doc_pick(&mut p.doc, x, y);
+            if is_transp(c) {
+                c = TRANSPARENT; // nothing there: that can be painted with, too
             }
             if pressed & BTN_L_MASK != 0 {
                 p.tools.col1 = c;
@@ -289,6 +339,7 @@ fn stroke_input(p: &mut Kritzel, ui: &mut Ui, inp: &UiInput) {
         t.stroke_btn = if pressed & BTN_L_MASK != 0 { BTN_LEFT } else { BTN_RIGHT };
         t.stroking = true;
         t.sbox = [i32::MAX, i32::MAX, i32::MIN, i32::MIN];
+        t.once.clear();
         let cur = p.doc.cur_layer;
         hist_begin(p, cur);
         // dot at the press position
@@ -338,9 +389,10 @@ fn px4(c: &[u8]) -> u32 {
     u32::from_le_bytes([c[0], c[1], c[2], c[3]])
 }
 
-/// flood_fill(sf, x, y, pargb) -> true if anything changed
-/// Scanline fill of the 4-connected region that has exactly the colour at (x, y).
-pub(crate) fn flood_fill(sf: &mut Surface, x: i32, y: i32, pargb: u32) -> bool {
+/// flood_fill(sf, x, y, f) -> true if anything changed
+/// Scanline fill of the 4-connected region that has exactly the colour at (x, y): it gets f of that
+/// colour (both premultiplied).
+pub(crate) fn flood_fill(sf: &mut Surface, x: i32, y: i32, f: impl FnOnce(u32) -> u32) -> bool {
     if x as u32 >= sf.w as u32 || y as u32 >= sf.h as u32 {
         return false;
     }
@@ -349,6 +401,7 @@ pub(crate) fn flood_fill(sf: &mut Surface, x: i32, y: i32, pargb: u32) -> bool {
     let h = sf.h as usize;
     let px = &mut sf.px[..];
     let target = px4(&px[y as usize * stride + x as usize * 4..]);
+    let pargb = f(target);
     if target == pargb {
         return false; // already that colour
     }

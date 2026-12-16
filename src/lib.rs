@@ -15,6 +15,7 @@
 //   view        zoom, scroll, coordinate transforms, draw    View      (paint-core)
 //   history     undo / redo                                  Hist      (paint-core)
 //   tools       tool set, freehand strokes, flood fill       Tools     (paint-core)
+//   alpha       the transparent colour, erasing, replacing, previews of it, colour wells
 //   brushes     the 9 brush variants                         Brushes   (paint-core)
 //   fileio      open / save, the prompt, title, error bar    FileIo    (paint-core)
 //   imageops    flip / rotate / scale / canvas / crop / skew, layer ops   (paint-core)
@@ -35,6 +36,7 @@
 
 extern crate alloc;
 
+mod alpha;
 mod brushes;
 mod agent;
 mod consts;
@@ -75,8 +77,9 @@ const DESC: AppDesc = AppDesc {
 };
 
 /// pt_cmds: the command table of the app record
-static PT_CMDS: [Command; 27] = [
+static PT_CMDS: [Command; 28] = [
     Command::new(CMD_NEW, "&Neu", IC_PAGE, MOD_CTRL, b'N' as u32, 0),
+    Command::new(CMD_NEW_TRANSP, "Neu mit &transparentem Hintergrund", IC_GRID, MOD_CTRL | MOD_SHIFT, b'N' as u32, 0),
     Command::new(CMD_OPEN, "Ö&ffnen…", IC_OPEN_FILE, MOD_CTRL, b'O' as u32, 0),
     Command::new(CMD_SAVE, "&Speichern", IC_SAVE, MOD_CTRL, b'S' as u32, 0),
     Command::new(CMD_SAVE_AS, "Speichern &unter…", IC_SAVE_AS, MOD_CTRL | MOD_SHIFT, b'S' as u32, 0),
@@ -107,8 +110,9 @@ static PT_CMDS: [Command; 27] = [
 
 /// pt_menubar
 static PT_MENUBAR: [Mi; 3] = [Mi::Menu("&Datei", &M_FILE), Mi::Menu("&Bearbeiten", &M_EDIT), Mi::Menu("&Ansicht", &M_VIEW)];
-static M_FILE: [Mi; 8] = [
+static M_FILE: [Mi; 9] = [
     Mi::Cmd(CMD_NEW),
+    Mi::Cmd(CMD_NEW_TRANSP),
     Mi::Cmd(CMD_OPEN),
     Mi::Cmd(CMD_SAVE),
     Mi::Sub("Speichern &unter", &M_SAVEAS),
@@ -237,7 +241,7 @@ impl App for Kritzel {
     fn init(&mut self, ui: &mut Ui) -> bool {
         let p = self;
         view::view_reclaim(p);
-        doc::doc_new(p, DEF_W, DEF_H);
+        doc::doc_new(p, DEF_W, DEF_H, 0xFFFF_FFFF);
         // a file to open: --open FILE, or a first argument that is not an option
         let mut f = plat::arg_value("--open");
         if f.is_none() {
@@ -277,6 +281,9 @@ impl App for Kritzel {
     // pt_cmd(id, arg) -> handled
     fn command(&mut self, ui: &mut Ui, id: u32, arg: u32) -> bool {
         view::view_reclaim(self);
+        if id < 0x7FFF_0000 {
+            alpha::preview_end(&mut self.doc); // what it showed is committed, or the next pass shows it
+        }
         let r = pt_cmd(self, ui, id, arg);
         // a render may follow without another pass
         view::view_frame_end(self, ui);
@@ -415,11 +422,11 @@ fn colors_group(p: &mut Kritzel, ui: &mut Ui) {
     // colour 1 and 2 (bigger wells), the active one is ringed
     ui.box_begin(0, BOX_V | BOX_CENTER | BOX_XCENTER, 4);
     ui.next_size(30, 30);
-    if ui.swatch(ID_COLOR1, p.tools.col1, p.active_col == 1) & EV_ACT != 0 {
+    if alpha::swatch(ui, ID_COLOR1, p.tools.col1, p.active_col == 1) & EV_ACT != 0 {
         p.active_col = 1;
     }
     ui.next_size(30, 30);
-    if ui.swatch(ID_COLOR2, p.tools.col2, p.active_col == 2) & EV_ACT != 0 {
+    if alpha::swatch(ui, ID_COLOR2, p.tools.col2, p.active_col == 2) & EV_ACT != 0 {
         p.active_col = 2;
     }
     ui.box_end();
@@ -430,21 +437,32 @@ fn colors_group(p: &mut Kritzel, ui: &mut Ui) {
         for col in 0..10 {
             let i = row * 10 + col;
             ui.next_size(20, 20);
-            if ui.swatch(ID_PAL0 + i as u32, p.palette[i], false) & EV_ACT != 0 {
-                let c = p.palette[i];
-                if c & 0xFF00_0000 != 0 {
-                    if p.active_col == 2 {
-                        p.tools.col2 = c;
-                    } else {
-                        p.tools.col1 = c;
-                    }
-                }
+            let c = p.palette[i];
+            if alpha::swatch(ui, ID_PAL0 + i as u32, c, false) & EV_ACT != 0 && c != 0 {
+                color_set(p, c);
             }
         }
         ui.box_end();
     }
     ui.box_end();
+    // any colour, and none: painting with the transparent one erases
+    ui.box_begin(0, BOX_V | BOX_CENTER | BOX_XCENTER, 4);
     ui.cmd_button(CMD_EDIT_COLOR, ST_ICON_ONLY | ST_SUBTLE);
+    ui.next_size(24, 24);
+    if alpha::swatch(ui, ID_TRANSP, alpha::TRANSPARENT, false) & EV_ACT != 0 {
+        color_set(p, alpha::TRANSPARENT);
+    }
+    ui.tooltip(i18n::t("Transparent"));
+    ui.box_end();
+}
+
+/// color_set(c) -- the active colour well (1 or 2) takes c
+fn color_set(p: &mut Kritzel, c: u32) {
+    if p.active_col == 2 {
+        p.tools.col2 = c;
+    } else {
+        p.tools.col1 = c;
+    }
 }
 
 /// canvas_area() -- the image with the side sliders
@@ -486,6 +504,9 @@ fn canvas_area(p: &mut Kritzel, ui: &mut Ui) {
     textool::text_overlay(p, ui);
     brushes::brush_overlay(p, ui);
     ui.clip_pop();
+    // what the overlays show in the image itself (alpha.rs)
+    alpha::preview_sweep(&mut p.doc);
+    view::view_damage(p, ui, rc);
     canvas_scrollbars(p, ui, &inp);
     // floating slider card at the left
     ui.next_rect(12, 40, 44, 320);

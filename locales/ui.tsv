@@ -5,6 +5,7 @@ Unbenannt	Untitled
 &Bearbeiten	&Edit
 &Ansicht	&View
 &Neu	&New
+Neu mit &transparentem Hintergrund	New with &Transparent Background
 Ö&ffnen…	&Open…
 &Speichern	&Save
 Speichern &unter…	Save &As…
@@ -104,6 +105,8 @@ Freihandauswahl	Free-form selection
 Alle auswählen	Select all
 Auswahl umkehren	Invert selection
 Hintergrundfarbe aussparen	Exclude background color
+Darunterliegendes ersetzen	Replace what is underneath
+Transparent	Transparent
 Linie	Line
 Kurve	Curve
 Oval	Oval

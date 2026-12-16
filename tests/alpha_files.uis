@@ -1,0 +1,85 @@
+#!args --open tests/fixtures/small.png
+# transparency in files: PNG and BMP keep it, GIF keeps "nothing there", JPEG puts the image on white;
+# a canvas that grows gets colour 2.  The image is shown centred: its size is 64 x 48
+expect text:"64 × 48px" exists
+click #1201
+click #1240
+key ctrl+a
+key delete
+shot build/kritzel_alpha_empty.png
+# a picture of 600 x 400 that is red on the left half, with nothing on the right one
+cmd 37
+click #1741
+key ctrl+a
+type "600"
+key tab
+click #1742
+key ctrl+a
+type "400"
+key tab
+click button:"OK"
+expect text:"600 × 400px" exists
+cmd 22
+click #1200
+click #1213
+click #1303
+click #1330
+click #1332
+click #1340
+click #1343
+click #1201
+click #1213
+drag 380,290 650,650 6
+key enter
+click #1106
+expect pixel 500 400 #ED1C24
+expect pixel 900 404 #E0E0E0
+shot build/kritzel_alpha_half.png
+# ---- each format and back: what the file holds shows again
+cmd 80
+expect dialog:"Speichern unter" exists
+click #1048588
+key ctrl+a
+type "../../build/alpha_out"
+click button:"Speichern"
+expect dialog:"Speichern unter" missing
+expect #1710 missing
+cmd 2
+expect #1048588 text "alpha_out.png"
+click button:"Öffnen"
+expect #1710 missing
+expect pixel 500 400 #ED1C24
+expect pixel 900 404 #E0E0E0
+cmd 82
+click #1048588
+key ctrl+a
+type "alpha_out"
+click button:"Speichern"
+expect #1710 missing
+cmd 2
+expect #1048588 text "alpha_out.bmp"
+click button:"Öffnen"
+expect pixel 500 400 #ED1C24
+expect pixel 900 404 #E0E0E0
+cmd 83
+click #1048588
+key ctrl+a
+type "alpha_out"
+click button:"Speichern"
+expect #1710 missing
+cmd 2
+expect #1048588 text "alpha_out.gif"
+click button:"Öffnen"
+expect pixel 500 400 #ED1C24
+expect pixel 900 404 #E0E0E0
+# JPEG has no transparency: white
+cmd 81
+click #1048588
+key ctrl+a
+type "alpha_out"
+click button:"Speichern"
+expect #1710 missing
+cmd 2
+expect #1048588 text "alpha_out.jpg"
+click button:"Öffnen"
+expect pixel 900 404 #FFFFFF

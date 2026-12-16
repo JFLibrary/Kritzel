@@ -1,0 +1,32 @@
+# the picture of the README's section "Transparency": strokes on a new image without a background, a
+# brush that erases (whole and half), a star filled with the transparent colour, still being edited
+# (light theme, 1280 x 800); copy build/kritzel_transparency.png to
+# docs/images/kritzel-transparency.png
+theme light
+cmd 8
+cmd 16977 70
+click #1106
+click #1200
+click #1216
+drag 330,330 560,330 8
+click #1224
+drag 430,450 660,450 8
+click #1240
+cmd 16977 34
+cmd 16978 100
+drag 360,260 620,540 10
+cmd 16978 50
+drag 560,260 400,540 10
+cmd 16978 100
+click #1210
+cmd 16977 10
+click #1316
+click #1330
+click #1333
+click #1340
+click #1343
+click #1201
+click #1240
+drag 760,300 1000,530 6
+move 1120,640
+shot build/kritzel_transparency.png

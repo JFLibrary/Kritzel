@@ -8,9 +8,10 @@
 //                                        come as commands from the accelerator table)
 //   select_ribbon(p, ui)                 chevron under the big tool button: flyout with
 //                                        rectangle / free-form, select all, invert,
-//                                        keyed-out background colour, delete
+//                                        keyed-out background colour, replacing, delete
 //   select_cmd(p, ui, id, arg) -> bool   CMD_CUT / COPY / PASTE / SELECT_ALL / DELETE / CROP /
-//                                        SEL_INVERT / SEL_TRANSP / SEL_MODE (arg 0 rect, 1 free)
+//                                        SEL_INVERT / SEL_TRANSP / SEL_REPLACE / SEL_MODE (arg 0
+//                                        rect, 1 free)
 //   select_pre_cmd(p, ui, id, arg) -> bool  hook at the start of pt_cmd: floating pixels are
 //                                        committed before other commands, Ctrl+Z cancels them,
 //                                        rotate / flip / crop act on the selection (true =
@@ -26,14 +27,19 @@
 // relative to the box at the original size); all of it is scaled by sw / ow when the
 // floating pixels are resized.
 // Dragging inside lifts the pixels of the current layer into a floating PARGB surface
-// (fsrc); the hole gets colour 2 (background layer) or transparency (upper layers).
+// (fsrc); the hole gets colour 2 (background layer; it may be the transparent one) or
+// transparency (upper layers).
 // fimg is what is shown and committed: fsrc keyed (colour 2 -> transparent in transparent
-// mode) and scaled to sw x sh.  Lift .. commit is one undo step: hist_begin on lift,
+// mode) and scaled to sw x sh.  It is blended over the layer; with "Darunterliegendes
+// ersetzen" its pixels take the place of those below, see-through ones too.  Only the pixels
+// that belong to the selection do that: cov / fcov say which (free-form, keyed out).
+// Lift .. commit is one undo step: hist_begin on lift,
 // hist_end with the union of hole and destination on commit; Esc (or Ctrl+Z while
 // floating) puts the original pixels back.
 //
 // The floating pixels and the marching ants are drawn at render time from a snapshot of
-// the pass that recorded them (FloatDraw, AntsDraw).
+// the pass that recorded them (FloatDraw, AntsDraw); replacing ones the document shows itself
+// (alpha.rs).
 
 use jflib::{gfx, img_core, img_png, ui};
 
@@ -45,10 +51,11 @@ use core::cell::RefCell;
 
 use gfx::path::Path;
 use gfx::raster::Raster;
-use gfx::{Dc, Surface, FMT_A8, RULE_NONZERO};
+use gfx::{Dc, Surface, FMT_A8, FMT_PARGB, RULE_NONZERO};
 use img_core::ops;
 use ui::*;
 
+use crate::alpha::{preview_set, replace_by};
 use crate::consts::*;
 use crate::Kritzel;
 
@@ -72,9 +79,10 @@ const ID_SEL_ALL: u32 = ID_SELECT + 3;
 const ID_SEL_INV: u32 = ID_SELECT + 4;
 const ID_SEL_TRANSP: u32 = ID_SELECT + 5;
 const ID_SEL_DEL: u32 = ID_SELECT + 6;
+const ID_SEL_REPLACE: u32 = ID_SELECT + 7;
 
 // commands that do not finish the selection
-const KEEP_CMDS: [u32; 16] = [
+const KEEP_CMDS: [u32; 17] = [
     CMD_CUT,
     CMD_COPY,
     CMD_PASTE,
@@ -82,6 +90,7 @@ const KEEP_CMDS: [u32; 16] = [
     CMD_DELETE,
     CMD_SEL_INVERT,
     CMD_SEL_TRANSP,
+    CMD_SEL_REPLACE,
     CMD_SEL_MODE,
     CMD_ZOOM_IN,
     CMD_ZOOM_OUT,
@@ -162,6 +171,8 @@ pub(crate) struct Sel {
     mask: Option<Surface>,      // A8 selection mask (ow x oh) or none
     fsrc: Option<Surface>,      // floating pixels as lifted / pasted (PARGB)
     fimg: Option<Rc<Surface>>,  // shown / committed: keyed and scaled to sw x sh
+    cov: Option<Surface>,       // the pixels of fsrc that belong to the selection (alpha; none: all)
+    fcov: Option<Surface>,      // ... of fimg, only for replacing
     orig: Option<Surface>,      // layer pixels under the lift box (for Esc)
     vrect: [i32; 4],            // canvas widget rectangle (px)
     lb: [i32; 4],               // lasso bounds (doc 24.8) x0, y0, x1, y1
@@ -200,6 +211,8 @@ pub(crate) struct Sel {
     pub(crate) mode: u32,
     /// background colour keyed out ("Hintergrundfarbe aussparen")
     pub(crate) transp: u32,
+    /// floating pixels replace what is below them ("Darunterliegendes ersetzen")
+    pub(crate) replace: u32,
     pts: Vec<[i32; 2]>,
     float_draw: Rc<FloatDraw>,
     ants_draw: Rc<AntsDraw>,
@@ -211,6 +224,8 @@ impl Default for Sel {
             mask: None,
             fsrc: None,
             fimg: None,
+            cov: None,
+            fcov: None,
             orig: None,
             vrect: [0; 4],
             lb: [0; 4],
@@ -247,6 +262,7 @@ impl Default for Sel {
             vrect_ok: false,
             mode: 0,
             transp: 0,
+            replace: 0,
             pts: Vec::new(),
             float_draw: Rc::new(FloatDraw::default()),
             ants_draw: Rc::new(AntsDraw::default()),
@@ -318,6 +334,8 @@ impl Sel {
     fn float_free(&mut self) {
         self.fsrc = None;
         self.fimg = None;
+        self.cov = None;
+        self.fcov = None;
         self.orig = None;
         self.float = false;
         self.hist_open = false;
@@ -418,14 +436,33 @@ fn apply_mask(mask: &Option<Surface>, sf: &mut Surface) {
     }
 }
 
-// key_out(sf, pargb) -- pixels equal to pargb become transparent
-fn key_out(sf: &mut Surface, pargb: u32) {
+// mask_cov(mask) -> the mask as coverage (PARGB: alpha 255 where it is set), so that it can be
+// turned and scaled like the pixels it belongs to
+fn mask_cov(m: &Surface) -> Surface {
+    let mut c = Surface::new(m.w, m.h, FMT_PARGB);
+    let (ms, cs) = (m.stride as usize, c.stride as usize);
+    for y in 0..c.h.max(0) as usize {
+        let mrow = &m.px[y * ms..y * ms + c.w as usize];
+        for (d, &v) in c.px[y * cs..].chunks_exact_mut(4).zip(mrow) {
+            d[3] = if v != 0 { 255 } else { 0 };
+        }
+    }
+    c
+}
+
+// key_out(sf, cov, pargb) -- pixels equal to pargb become transparent; they do not belong to the
+// selection then (cov, as large as sf)
+fn key_out(sf: &mut Surface, mut cov: Option<&mut Surface>, pargb: u32) {
     let (w, ss) = (sf.w.max(0) as usize, sf.stride as usize);
     let key = pargb.to_le_bytes();
     for y in 0..sf.h.max(0) as usize {
-        for d in sf.px[y * ss..y * ss + w * 4].chunks_exact_mut(4) {
+        for (x, d) in sf.px[y * ss..y * ss + w * 4].chunks_exact_mut(4).enumerate() {
             if *d == key {
                 d.copy_from_slice(&[0; 4]);
+                if let Some(c) = cov.as_deref_mut() {
+                    let o = y * c.stride as usize + x * 4;
+                    c.px[o..o + 4].fill(0);
+                }
             }
         }
     }
@@ -436,23 +473,37 @@ fn copy_surf(src: &Surface) -> Option<Surface> {
     ops::crop(src, 0, 0, src.w, src.h).ok()
 }
 
-// sel_rebuild() -- fimg = fsrc (colour 2 keyed out in transparent mode) at sw x sh
+// sel_rebuild() -- fimg = fsrc (colour 2 keyed out in transparent mode) at sw x sh, and fcov like it
 fn sel_rebuild(pt: &mut Kritzel) {
     let col2 = colors(pt).1;
     let s = &mut pt.sel;
     s.fimg = None;
+    s.fcov = None;
     if let Some(src) = &s.fsrc {
+        // which pixels replace what is below them (none: all of them)
+        let mut cov = match &s.cov {
+            _ if s.replace == 0 => None,
+            Some(c) => copy_surf(c),
+            None if s.transp != 0 => {
+                let mut c = Surface::new(src.w, src.h, FMT_PARGB);
+                crate::doc::clear_sf(&mut c, 0xFF00_0000);
+                Some(c)
+            }
+            None => None,
+        };
         let mut keyed = None;
         if s.transp != 0 {
             // out of memory: show it unkeyed
             if let Some(mut k) = copy_surf(src) {
-                key_out(&mut k, premul(col2));
+                key_out(&mut k, cov.as_mut(), premul(col2));
                 keyed = Some(k);
             }
         }
         let src = keyed.as_ref().unwrap_or(src);
-        let img = if s.sw == src.w && s.sh == src.h { copy_surf(src) } else { ops::scale(src, s.sw, s.sh, true).ok() };
-        s.fimg = img.map(Rc::new);
+        let (w, h) = (s.sw, s.sh);
+        let size = |f: &Surface| if w == f.w && h == f.h { copy_surf(f) } else { ops::scale(f, w, h, true).ok() };
+        s.fimg = size(src).map(Rc::new);
+        s.fcov = cov.as_ref().and_then(size);
     }
     s.ver = s.ver.wrapping_add(1);
 }
@@ -483,6 +534,7 @@ fn sel_lift(pt: &mut Kritzel, ui: &mut Ui) -> i32 {
         return -1;
     };
     apply_mask(&pt.sel.mask, &mut fsrc);
+    pt.sel.cov = pt.sel.mask.as_ref().map(mask_cov);
     pt.sel.orig = Some(orig);
     pt.sel.fsrc = Some(fsrc);
     // the hole
@@ -526,7 +578,11 @@ fn sel_commit(pt: &mut Kritzel, ui: &mut Ui, keep: bool) {
         }
         let fimg = pt.sel.fimg.clone();
         let (sx, sy) = (pt.sel.sx, pt.sel.sy);
-        {
+        if pt.sel.replace != 0 {
+            if let Some(f) = &fimg {
+                replace_by(&mut pt.doc.layers[layer as usize], f, pt.sel.fcov.as_ref(), sx, sy);
+            }
+        } else {
             let dc = &mut ui.dc;
             let sf = layer_mut(pt, layer);
             dc.begin(sf);
@@ -835,6 +891,11 @@ fn sel_xform(pt: &mut Kritzel, ui: &mut Ui, cmd: u32) -> bool {
                 let dir = if cmd == CMD_ROT_R { 1 } else { -1 };
                 if let Ok(r) = ops::rotate90(src, dir) {
                     *src = r;
+                    if let Some(c) = s.cov.as_mut() {
+                        if let Ok(r) = ops::rotate90(c, dir) {
+                            *c = r;
+                        }
+                    }
                     // turn the box around its centre
                     let cx2 = s.sx.wrapping_add(s.sx).wrapping_add(s.sw); // 2 * centre x
                     let cy2 = s.sy.wrapping_add(s.sy).wrapping_add(s.sh); // 2 * centre y
@@ -845,6 +906,14 @@ fn sel_xform(pt: &mut Kritzel, ui: &mut Ui, cmd: u32) -> bool {
                     s.sy = cy2.wrapping_sub(s.sh) >> 1;
                 }
             }
+        }
+    }
+    if let Some(c) = s.cov.as_mut() {
+        match cmd {
+            CMD_FLIP_H => ops::flip_h(c),
+            CMD_FLIP_V => ops::flip_v(c),
+            CMD_ROT_180 => ops::rotate180(c),
+            _ => {} // turned above
         }
     }
     // the outline becomes the box of the new pixels
@@ -1421,7 +1490,18 @@ pub(crate) fn select_overlay(pt: &mut Kritzel, ui: &mut Ui) {
             return;
         }
         // floating pixels, clipped to the image
-        if pt.sel.float {
+        if pt.sel.float && pt.sel.replace != 0 {
+            // nothing over the canvas: the layer itself is shown with them
+            if pt.sel.fimg.as_ref().is_none_or(|f| f.w != pt.sel.sw || f.h != pt.sel.sh) {
+                sel_rebuild(pt); // a handle is being dragged
+            }
+            let Kritzel { sel: s, doc, .. } = &mut *pt;
+            if let (Some(f), true) = (&s.fimg, s.flayer < doc.nlayers) {
+                let (x, y) = (s.sx, s.sy);
+                let key = s.ver.wrapping_mul(0x0100_0193) ^ TOOL_SELECT as u32;
+                preview_set(doc, s.flayer, key, [x, y, x + s.sw, y + s.sh], |sf| replace_by(sf, f, s.fcov.as_ref(), x, y));
+            }
+        } else if pt.sel.float {
             let g = pt.sel.geo(pt);
             let r = g.scr();
             let c = canvas_rect(pt);
@@ -1529,6 +1609,13 @@ pub(crate) fn select_ribbon(pt: &mut Kritzel, ui: &mut Ui) {
         if ui.menu_item(ID_SEL_TRANSP, i18n::t("Hintergrundfarbe aussparen")) & EV_ACT != 0 {
             ui.cmd_run(CMD_SEL_TRANSP, 0);
         }
+        if s.replace != 0 {
+            ui.next_flags(ST_CHECKED);
+        }
+        ui.next_icon(IC_LAYERS);
+        if ui.menu_item(ID_SEL_REPLACE, i18n::t("Darunterliegendes ersetzen")) & EV_ACT != 0 {
+            ui.cmd_run(CMD_SEL_REPLACE, 0);
+        }
         need_sel(ui);
         ui.next_icon(IC_DELETE);
         if ui.menu_item(ID_SEL_DEL, i18n::t("Löschen")) & EV_ACT != 0 {
@@ -1573,9 +1660,13 @@ pub(crate) fn select_cmd(pt: &mut Kritzel, ui: &mut Ui, id: u32, arg: u32) -> bo
             sel_invert(pt, ui);
             true
         }
-        CMD_SEL_TRANSP => {
+        CMD_SEL_TRANSP | CMD_SEL_REPLACE => {
             let s = &mut pt.sel;
-            s.transp ^= 1;
+            if id == CMD_SEL_TRANSP {
+                s.transp ^= 1;
+            } else {
+                s.replace ^= 1;
+            }
             s.ver = s.ver.wrapping_add(1);
             if s.float {
                 sel_rebuild(pt);

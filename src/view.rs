@@ -28,7 +28,7 @@
 // callback does (headless runs render only for shots).  The draw object cannot reach Kritzel:
 // at the end of every pass and command the document lends it its layers, flags and dirty
 // rectangle (view_frame_end), and the next pass or command takes them back (view_reclaim);
-// it also keeps the composite (shared with Doc), the canvas rectangle, the opaque flag and
+// it also keeps the composite and its opaque flag (shared with Doc), the canvas rectangle and
 // the checker cell size.
 
 use jflib::{gfx, ui};
@@ -39,8 +39,9 @@ use core::cell::{Cell, RefCell};
 use gfx::Surface;
 use ui::*;
 
+use crate::alpha::Preview;
 use crate::consts::*;
-use crate::doc::{composite_into, doc_damage_take, doc_h, doc_opaque, doc_w};
+use crate::doc::{composite_into, doc_damage_take, doc_h, doc_w};
 use crate::Kritzel;
 
 const ZOOM_MIN: i32 = 125;
@@ -273,6 +274,7 @@ pub(crate) fn view_fit(p: &mut Kritzel, ui: &mut Ui) {
 struct Lent {
     held: bool,
     layers: [Surface; MAX_LAYERS],
+    pv: Preview,
     nlayers: i32,
     vis: [u8; MAX_LAYERS],
     opac: [u8; MAX_LAYERS],
@@ -285,10 +287,11 @@ struct Lent {
 /// view_draw's view of the document: what the asm callback reads from globals at render time
 pub(crate) struct ViewDraw {
     comp: Rc<RefCell<Surface>>,
+    /// the composite lets nothing through: no checkerboard (Doc::comp_opaque)
+    opaque: Rc<Cell<bool>>,
     lent: RefCell<Lent>,
     /// cx, cy, cw, ch
     rect: Cell<[i32; 4]>,
-    opaque: Cell<bool>,
     /// checker cell (8 DIP)
     cell: Cell<i32>,
     /// what lies around the image (a tile's part outside it)
@@ -297,11 +300,12 @@ pub(crate) struct ViewDraw {
 
 /// the canvas draw object (one per app: its identity keeps the canvas command stable)
 pub(crate) fn view_draw_ref(p: &mut Kritzel) -> DrawRef {
-    let comp = p.doc.comp.clone();
+    let (comp, opaque) = (p.doc.comp.clone(), p.doc.comp_opaque.clone());
     let d = p.view.draw.get_or_insert_with(|| {
         let lent = Lent {
             held: false,
             layers: core::array::from_fn(|_| Surface::default()),
+            pv: Preview::default(),
             nlayers: 0,
             vis: [0; MAX_LAYERS],
             opac: [0; MAX_LAYERS],
@@ -310,7 +314,7 @@ pub(crate) fn view_draw_ref(p: &mut Kritzel) -> DrawRef {
             w: 0,
             h: 0,
         };
-        Rc::new(ViewDraw { comp, lent: RefCell::new(lent), rect: Cell::new([0; 4]), opaque: Cell::new(true), cell: Cell::new(8), bg: Cell::new(0xFF80_8080) })
+        Rc::new(ViewDraw { comp, opaque, lent: RefCell::new(lent), rect: Cell::new([0; 4]), cell: Cell::new(8), bg: Cell::new(0xFF80_8080) })
     });
     d.clone()
 }
@@ -324,6 +328,7 @@ pub(crate) fn view_frame_end(p: &mut Kritzel, ui: &mut Ui) {
         if !l.held {
             let doc = &mut p.doc;
             core::mem::swap(&mut l.layers, &mut doc.layers);
+            core::mem::swap(&mut l.pv, &mut doc.pv);
             l.nlayers = doc.nlayers;
             l.vis = doc.layer_vis;
             l.opac = doc.layer_opac;
@@ -336,7 +341,6 @@ pub(crate) fn view_frame_end(p: &mut Kritzel, ui: &mut Ui) {
     }
     let v = &p.view;
     d.rect.set([v.cx, v.cy, v.cw, v.ch]);
-    d.opaque.set(doc_opaque(&p.doc));
     d.cell.set(ui.dp(8));
 }
 
@@ -348,13 +352,12 @@ pub(crate) fn view_canvas_gpu(p: &mut Kritzel, ui: &mut Ui) {
     }
     let Some(d) = p.view.draw.clone() else { return };
     let bg = ui.color(T_BG_ALT) | 0xFF00_0000;
-    let (cell, opaque) = (ui.dp(8), doc_opaque(&p.doc));
+    let cell = ui.dp(8);
     d.bg.set(bg);
     d.cell.set(cell);
-    d.opaque.set(opaque);
     // what the tiles hold besides the pixels (those are damage: view_damage)
     let mut ver = 0x811C_9DC5u32;
-    for x in [doc_w(&p.doc) as u32, doc_h(&p.doc) as u32, bg, cell as u32, opaque as u32] {
+    for x in [doc_w(&p.doc) as u32, doc_h(&p.doc) as u32, bg, cell as u32] {
         ver = ver.wrapping_mul(0x0100_0193).wrapping_add(x);
     }
     let v = &p.view;
@@ -372,6 +375,7 @@ pub(crate) fn view_reclaim(p: &mut Kritzel) {
     }
     let doc = &mut p.doc;
     core::mem::swap(&mut l.layers, &mut doc.layers);
+    core::mem::swap(&mut l.pv, &mut doc.pv);
     doc.dirty = l.dirty;
     doc.dirty_set = l.dirty_set;
     l.held = false;
@@ -406,9 +410,9 @@ impl ViewDraw {
         {
             let mut l = self.lent.borrow_mut();
             if l.held {
-                let Lent { layers, nlayers, vis, opac, dirty, dirty_set, w, h, .. } = &mut *l;
+                let Lent { layers, pv, nlayers, vis, opac, dirty, dirty_set, w, h, .. } = &mut *l;
                 let mut comp = self.comp.borrow_mut();
-                composite_into(&mut comp, layers, *nlayers, vis, opac, dirty, dirty_set, *w, *h);
+                composite_into(&mut comp, &self.opaque, layers, pv, *nlayers, vis, opac, dirty, dirty_set, *w, *h);
             }
         }
         let comp = self.comp.borrow();

@@ -2,8 +2,8 @@
 
 Kritzel is a drawing and image-editing app in the spirit of classic desktop drawing
 programs, written in Rust with [JFLib](https://github.com/JFLibrary/JFLib) (the crate
-[`jflib`](https://crates.io/crates/jflib)). It has brushes, shapes, text, selections and layers
-in a compact desktop interface, on Windows, Linux and in the browser. Until
+[`jflib`](https://crates.io/crates/jflib)). It has brushes, shapes, text, selections, layers
+and transparency in a compact desktop interface, on Windows, Linux and in the browser. Until
 December 2026 it lived in the JFLib repository (`apps/Kritzel`).
 
 Use it for sketches, annotations, cropping, resizing, and simple image edits. For
@@ -23,6 +23,9 @@ user's language: German or English (`locales/ui.tsv`).*
   and callouts; outline/fill controls and formatted text.
 - **Colors:** primary and secondary colors, palette swatches, custom colors,
   brush size, and opacity controls.
+- **Transparency:** see-through colors, a transparent color that erases with every tool, images
+  without a background, and pasting that replaces what is underneath
+  ([more](#transparency)).
 - **Selections:** rectangular and free-form selections; move, resize, rotate,
   flip, cut, copy, paste, and crop selected content.
 - **Layers:** up to 16 layers with thumbnails, visibility and opacity controls,
@@ -33,13 +36,38 @@ user's language: German or English (`locales/ui.tsv`).*
   ([JFLib's GPU.md](https://github.com/JFLibrary/JFLib/blob/main/docs/GPU.md)).
 - **Appearance:** the shared JFLib styles, light/dark themes, and UI scaling.
 
+## Transparency
+
+![Two brush strokes on a checkerboard, with gaps erased through them, and a star whose inside lets the checkerboard through](docs/images/kritzel-transparency.png)
+
+Where an image has nothing, a checkerboard shows through. Kritzel makes such areas on every
+layer, the lowest one included:
+
+- **The transparent color** is the checkered well next to the palette. Painting with it takes away
+  what is there: the pencil, all nine brushes, the bucket, shapes (outline, fill or both) and text.
+  The opacity slider sets how much: at 50 % half of it stays. The color picker takes the
+  transparent color up where nothing is.
+- **See-through colors** come from *Edit colors*: the second bar sets the opacity. They are blended
+  over what is there.
+- **Color 2 is the background.** The eraser, a moved or deleted selection and a canvas that grows
+  leave color 2 on the lowest layer. Make it transparent and they leave nothing. On the layers above
+  they always do.
+- **File > New with Transparent Background** (Ctrl+Shift+N) starts without the white sheet and
+  makes color 2 transparent.
+- **Pasting and moving:** normally the pixels are blended, so what is underneath shows through their
+  transparent parts. With *Replace what is underneath* (the menu under *Selection*) they take its
+  place, transparent parts too. A free-form selection replaces only inside its outline.
+
+PNG and BMP files keep all of it. GIF knows only transparent or not (the limit is 50 %), JPEG puts
+the image on white.
+
 ## Supported file formats
 
 | Format | Extensions | Open | Save | Notes |
 | --- | --- | :---: | :---: | --- |
 | PNG | `.png` | Yes | Yes | Lossless; suitable for drawings and transparent images. |
 | JPEG | `.jpg`, `.jpeg`, `.jpe`, `.jfif` | Yes | Yes | Lossy; no alpha channel. |
-| BMP | `.bmp`, `.dib` | Yes | Yes | Windows bitmap images. |
+| BMP | `.bmp`, `.dib` | Yes | Yes | Windows bitmap images; with an alpha channel when the image needs one. |
 | GIF | `.gif` | Yes | Yes | Indexed color; opens the first frame of animated GIFs and saves a single image. |
 
 **Saving flattens the document.** Layers remain editable during the session, but

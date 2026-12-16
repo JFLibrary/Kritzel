@@ -21,7 +21,8 @@
 // flattened points around the baseline.  The preview shows that surface scaled; the
 // commit blends it into the current layer between hist_begin and hist_end, so preview and
 // result are the same pixels.  Sizes: 1 pt = 4/3 doc px.  Colour 1 draws the text (colour
-// 2 the background).
+// 2 the background).  With a transparent colour among them the box erases: the surface holds
+// the letters alone, tx_apply puts both into the layer, and the document shows that (alpha.rs).
 
 use jflib::{gfx, rt, text, ui};
 
@@ -33,6 +34,7 @@ use rt::fx::cvt;
 use text::{Gp, FONT_BOLD};
 use ui::*;
 
+use crate::alpha::{erase_by, is_transp, preview_set};
 use crate::consts::*;
 use crate::Kritzel;
 
@@ -678,6 +680,37 @@ fn tx_draw_line(t: &TextTool, ui: &mut Ui, sf: &mut Surface, s: &[u8], x: i32, b
     text.path.fill(&mut text.ras, dc, sf, 0);
 }
 
+impl TextTool {
+    // erases(col1, col2) -> true when the letters or the filled background are transparent
+    fn erases(&self, col1: u32, col2: u32) -> bool {
+        is_transp(col1) || self.fill != 0 && is_transp(col2)
+    }
+}
+
+// tx_apply(dst) -- the rendered box into (a copy of) the layer
+fn tx_apply(t: &TextTool, sf: &Surface, colors: (u32, u32), dc: &mut gfx::Dc, dst: &mut Surface) {
+    let (col1, col2) = colors;
+    dc.begin(dst);
+    dc.set_opacity(255);
+    if t.fill != 0 && t.erases(col1, col2) {
+        // the background is not in the surface
+        if is_transp(col2) {
+            dc.clip_push(t.x, t.y, t.w, t.h);
+            dc.clear(dst, 0);
+            dc.clip_pop();
+        } else {
+            dc.set_color(col2);
+            dc.fill(dst, t.x, t.y, t.w, t.h);
+        }
+    }
+    if is_transp(col1) {
+        erase_by(dst, sf, t.x, t.y);
+    } else {
+        dc.blit(dst, sf, t.x, t.y);
+    }
+    dc.end();
+}
+
 // tx_render() -- background, lines and decorations into sf (font selected)
 fn tx_render(pt: &mut Kritzel, ui: &mut Ui) {
     let (col1, col2) = colors(pt);
@@ -692,9 +725,9 @@ fn tx_render(pt: &mut Kritzel, ui: &mut Ui) {
     }
     ui.dc.begin(&sf);
     ui.dc.set_opacity(255);
-    let bg = if t.fill != 0 { premul(col2) } else { 0 };
+    let bg = if t.fill != 0 && !t.erases(col1, col2) { col2 } else { 0 };
     ui.dc.clear(&mut sf, bg);
-    ui.dc.set_color(col1);
+    ui.dc.set_color(if is_transp(col1) { 0xFF00_0000 } else { col1 });
     // decoration thickness max(1, px / 16)
     let thick = ((((t.fx as u32).wrapping_add(8 << 8)) >> 12) as i32).max(1);
     let mut ls = 0;
@@ -755,14 +788,8 @@ fn tx_commit(pt: &mut Kritzel, ui: &mut Ui) {
     let layer = cur_layer(pt);
     hist_begin(pt, layer);
     let (x, y, w, h) = (pt.txt.x, pt.txt.y, pt.txt.w, pt.txt.h);
-    {
-        let dc = &mut ui.dc;
-        let dst = layer_mut(pt, layer);
-        dc.begin(dst);
-        dc.set_opacity(255);
-        dc.blit(dst, &sf, x, y);
-        dc.end();
-    }
+    let c = colors(pt);
+    tx_apply(&pt.txt, &sf, c, &mut ui.dc, &mut pt.doc.layers[layer as usize]);
     let (x1, y1) = (x.wrapping_add(w), y.wrapping_add(h));
     doc_mark(pt, x, y, x1, y1);
     hist_end(pt, x, y, x1, y1);
@@ -791,7 +818,16 @@ pub(crate) fn text_overlay(pt: &mut Kritzel, ui: &mut Ui) {
     ui.draw_clip(v[0], v[1], v[2], v[3]);
     let r = t.srect;
     if let Some(sf) = &t.sf {
-        ui.draw_image(sf, t.ver, r[0], r[1], r[2], r[3]);
+        if t.erases(col1, col2) {
+            let mut key = TOOL_TEXT as u32;
+            for v in [t.ver, t.x as u32, t.y as u32] {
+                key = (key ^ v).wrapping_mul(0x0100_0193);
+            }
+            let layer = pt.doc.cur_layer;
+            preview_set(&mut pt.doc, layer, key, [t.x, t.y, t.x + t.w, t.y + t.h], |dst| tx_apply(t, sf, (col1, col2), &mut ui.dc, dst));
+        } else {
+            ui.draw_image(sf, t.ver, r[0], r[1], r[2], r[3]);
+        }
     }
     tx_draw_frame(t, ui);
     if t.drag == DR_NONE {
@@ -936,10 +972,6 @@ fn tool(pt: &Kritzel) -> i32 {
     pt.tools.tool
 }
 
-fn premul(argb: u32) -> u32 {
-    crate::tools::premul(argb)
-}
-
 fn view_to_doc(pt: &Kritzel, x: i32, y: i32) -> (i32, i32) {
     crate::view::view_to_doc(&pt.view, x, y)
 }
@@ -954,10 +986,6 @@ fn doc_h(pt: &Kritzel) -> i32 {
 
 fn cur_layer(pt: &Kritzel) -> i32 {
     pt.doc.cur_layer
-}
-
-fn layer_mut(pt: &mut Kritzel, i: i32) -> &mut Surface {
-    crate::doc::doc_layer(&mut pt.doc, i)
 }
 
 fn doc_mark(pt: &mut Kritzel, x0: i32, y0: i32, x1: i32, y1: i32) {

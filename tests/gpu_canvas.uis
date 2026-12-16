@@ -52,6 +52,16 @@ gpu expect apart 1
 drag 600,300 700,400 12
 gpu expect apart 0
 gpu expect same
+# ---- transparent pixels: the tiles hold the checkerboard under them (a brush that erases)
+click #1240
+drag 500,350 900,450 12
+gpu expect same
+wheel 700,450 120
+gpu expect apart 1
+gpu expect nodiff
+wheel 700,450 -120
+gpu expect nodiff
+gpu expect same
 # ---- a menu over the canvas
 click "Datei"
 gpu expect layers 1

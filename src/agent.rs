@@ -67,6 +67,7 @@ impl Kritzel {
     pub(crate) fn agent_action(&mut self,ui:&mut Ui,spec:&ActionSpec,input:&Value)->Result<ActionResult,ActionError> {
         self.agent_available(spec)?;
         view::view_reclaim(self);
+        crate::alpha::preview_end(&mut self.doc);
         let result=self.agent_apply(spec,input);
         view::view_frame_end(self,ui);
         ui.invalidate();
